@@ -1,7 +1,6 @@
-import CoreTransferable
+import AVFoundation
 import Foundation
 import Observation
-import UniformTypeIdentifiers
 
 /// One person's generated clips, all stored on the server. Shared by the person screen and the Speak
 /// screen so both stay in sync, and uses the same player so only one thing plays at a time.
@@ -73,16 +72,23 @@ final class ClipLibrary {
         }
     }
 
-    /// Something ShareLink can hand to the share sheet (Messages, WhatsApp, Save to Files, AirDrop…).
-    /// The audio is downloaded only when the person actually shares.
-    func shareItem(for generation: Generation) -> SharedAudio {
+    /// Downloads the clip and converts it to an M4A (AAC) file for sharing. WhatsApp and many other
+    /// apps refuse WAV attachments, but every app accepts M4A. Conversion happens on the phone.
+    func prepareShareFile(for generation: Generation) async throws -> URL {
+        let data = try await audio(for: generation)
         let words = generation.text.split(separator: " ").prefix(5).joined(separator: " ")
         let unsafe = CharacterSet(charactersIn: "/\\:?%*|\"<>")
         let title = "\(personName) - \(words)".components(separatedBy: unsafe).joined()
-        return SharedAudio(fileName: "\(title).wav", title: title) { [weak self] in
-            guard let self else { throw CancellationError() }
-            return try await self.audio(for: generation)
-        }
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: "share-\(generation.id)")
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let wavURL = folder.appending(path: "source.wav")
+        let m4aURL = folder.appending(path: "\(title).m4a")
+        try data.write(to: wavURL)
+        try await AudioConverter.toM4A(from: wavURL, to: m4aURL)
+        try? FileManager.default.removeItem(at: wavURL)
+        return m4aURL
     }
 
     private func audio(for generation: Generation) async throws -> Data {
@@ -95,20 +101,26 @@ final class ClipLibrary {
     }
 }
 
-/// A WAV file that is fetched lazily when shared.
-struct SharedAudio: Transferable {
-    let fileName: String
-    let title: String
-    let load: @Sendable () async throws -> Data
+enum AudioConverter {
+    enum ConversionError: LocalizedError {
+        case failed(String)
+        var errorDescription: String? {
+            switch self { case let .failed(reason): "Couldn't prepare the audio for sharing. \(reason)" }
+        }
+    }
 
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .wav) { item in
-            let data = try await item.load()
-            let folder = FileManager.default.temporaryDirectory.appending(path: "share-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appending(path: item.fileName)
-            try data.write(to: url)
-            return SentTransferredFile(url)
+    static func toM4A(from source: URL, to destination: URL) async throws {
+        let asset = AVURLAsset(url: source)
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            throw ConversionError.failed("Export isn't available.")
+        }
+        session.outputURL = destination
+        session.outputFileType = .m4a
+        await withCheckedContinuation { continuation in
+            session.exportAsynchronously { continuation.resume() }
+        }
+        guard session.status == .completed else {
+            throw ConversionError.failed(session.error?.localizedDescription ?? "Unknown error.")
         }
     }
 }

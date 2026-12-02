@@ -20,6 +20,21 @@ actor DemoVoiceService: VoiceService {
         return person
     }
 
+    func getPerson(id: String) async throws -> Person {
+        guard let person = people.first(where: { $0.id == id }) else {
+            throw VoiceServiceError.server(status: 404, message: "Person not found")
+        }
+        return person
+    }
+
+    func setVoiceSample(personID: String, sampleID: String?) async throws -> Person {
+        guard let index = people.firstIndex(where: { $0.id == personID }) else {
+            throw VoiceServiceError.server(status: 404, message: "Person not found")
+        }
+        people[index].voiceSampleId = sampleID
+        return people[index]
+    }
+
     func deletePerson(id: String) async throws {
         people.removeAll { $0.id == id }
         for sample in samples[id] ?? [] { audio[sample.id] = nil }
@@ -49,12 +64,23 @@ actor DemoVoiceService: VoiceService {
     func deleteSample(personID: String, sampleID: String) async throws {
         samples[personID]?.removeAll { $0.id == sampleID }
         audio[sampleID] = nil
+        if let index = people.firstIndex(where: { $0.id == personID }), people[index].voiceSampleId == sampleID {
+            people[index].voiceSampleId = nil
+        }
         refreshStats(personID)
     }
 
-    func speak(personID: String, text: String, expressiveness: Double) async throws -> Data {
+    func speak(personID: String, text: String, settings: SpeechSettings) async throws -> Generation {
         throw VoiceServiceError.notAvailableInDemo
     }
+
+    func listGenerations(personID: String) async throws -> [Generation] { [] }
+
+    func generationAudio(personID: String, generationID: String) async throws -> Data {
+        throw VoiceServiceError.notAvailableInDemo
+    }
+
+    func deleteGeneration(personID: String, generationID: String) async throws {}
 
     private func refreshStats(_ personID: String) {
         guard let index = people.firstIndex(where: { $0.id == personID }) else { return }

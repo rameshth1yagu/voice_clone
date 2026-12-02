@@ -1,29 +1,28 @@
 import SwiftUI
 
-/// Type text, generate it in the person's cloned voice, play it back and share it.
+/// Type text, tune the voice, generate it in the person's cloned voice. Every clip is saved on the
+/// server and can be replayed, shared, or saved to Files.
 struct SpeakSheet: View {
     let person: Person
+    let library: ClipLibrary
 
     private static let maxCharacters = 1000
 
-    @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
-    @State private var player = AudioPlayer()
     @State private var text = ""
-    @State private var expressiveness = 0.5
-    @State private var isGenerating = false
-    @State private var clips: [GeneratedClip] = []
+    @State private var settings = SpeechSettings.default
     @State private var errorMessage: String?
     @FocusState private var editorFocused: Bool
 
     private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var settingsKey: String { "speechSettings.\(person.id)" }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     TextEditor(text: $text)
-                        .frame(minHeight: 120)
+                        .frame(minHeight: 110)
                         .focused($editorFocused)
                         .onChange(of: text) {
                             if text.count > Self.maxCharacters { text = String(text.prefix(Self.maxCharacters)) }
@@ -36,26 +35,43 @@ struct SpeakSheet: View {
                 }
 
                 Section {
-                    VStack(alignment: .leading) {
-                        Slider(value: $expressiveness, in: 0.25...1.5, step: 0.05) {
-                            Text("Expressiveness")
-                        } minimumValueLabel: {
-                            Text("Calm").font(.caption)
-                        } maximumValueLabel: {
-                            Text("Lively").font(.caption)
+                    TuningSlider(
+                        title: "Expressiveness", value: $settings.exaggeration, range: 0.25...1.5,
+                        low: "Calm", high: "Lively",
+                        hint: "Lower (0.3–0.4) usually sounds most like the real person."
+                    )
+                    TuningSlider(
+                        title: "Pace", value: $settings.cfgWeight, range: 0...1,
+                        low: "Natural", high: "Steady",
+                        hint: "Try about 0.3 for fast talkers or for more natural timing."
+                    )
+                    TuningSlider(
+                        title: "Randomness", value: $settings.temperature, range: 0.3...1.2,
+                        low: "Consistent", high: "Varied",
+                        hint: "0.6–0.7 keeps the voice steadier; higher can drift."
+                    )
+                } header: {
+                    HStack {
+                        Text("Tuning")
+                        Spacer()
+                        if settings != .default {
+                            Button("Reset") { settings = .default }
+                                .font(.footnote)
+                                .textCase(nil)
                         }
                     }
-                } header: {
-                    Text("Expressiveness")
+                } footer: {
+                    Text("Saved for \(person.name), so each person can have their own settings.")
                 }
 
                 Section {
                     Button {
-                        Task { await generate() }
+                        editorFocused = false
+                        Task { await library.generate(text: trimmedText, settings: settings) }
                     } label: {
                         HStack {
                             Spacer()
-                            if isGenerating {
+                            if library.isGenerating {
                                 ProgressView()
                                 Text("Generating… this can take a few seconds")
                             } else {
@@ -65,16 +81,28 @@ struct SpeakSheet: View {
                             Spacer()
                         }
                     }
-                    .disabled(trimmedText.isEmpty || isGenerating)
+                    .disabled(trimmedText.isEmpty || library.isGenerating)
                 }
 
-                if !clips.isEmpty {
-                    Section("This session") {
-                        ForEach(clips) { clip in
-                            ClipRow(clip: clip, isPlaying: player.playingID == clip.id.uuidString) {
-                                toggle(clip)
-                            }
+                if !library.generations.isEmpty {
+                    Section {
+                        ForEach(library.generations) { generation in
+                            GenerationRow(generation: generation, library: library)
+                                .contextMenu {
+                                    Button("Use this text again", systemImage: "arrow.uturn.up") {
+                                        text = generation.text
+                                    }
+                                    Button("Use these settings", systemImage: "slider.horizontal.3") {
+                                        settings = SpeechSettings(exaggeration: generation.exaggeration,
+                                                                  cfgWeight: generation.cfgWeight,
+                                                                  temperature: generation.temperature)
+                                    }
+                                }
                         }
+                    } header: {
+                        Text("Saved clips (\(library.generations.count))")
+                    } footer: {
+                        Text("Saved on your server. Swipe left to delete; touch and hold to reuse text or settings.")
                     }
                 }
             }
@@ -89,91 +117,69 @@ struct SpeakSheet: View {
                     Button("Hide keyboard") { editorFocused = false }
                 }
             }
-            .onAppear { editorFocused = true }
-            .onDisappear {
-                player.stop()
-                for clip in clips { try? FileManager.default.removeItem(at: clip.fileURL) }
+            .onAppear {
+                loadSettings()
+                editorFocused = library.generations.isEmpty
             }
+            .onChange(of: settings) { saveSettings() }
+            .onChange(of: library.errorMessage) {
+                if let message = library.errorMessage {
+                    errorMessage = message
+                    library.errorMessage = nil
+                }
+            }
+            .onDisappear { library.player.stop() }
             .errorAlert($errorMessage)
         }
     }
 
-    private func generate() async {
-        editorFocused = false
-        isGenerating = true
-        defer { isGenerating = false }
-        do {
-            let spoken = trimmedText
-            let data = try await appState.service.speak(personID: person.id, text: spoken, expressiveness: expressiveness)
-            let clip = try GeneratedClip(text: spoken, audio: data, personName: person.name)
-            clips.insert(clip, at: 0)
-            try player.play(data, id: clip.id.uuidString)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+    private func loadSettings() {
+        guard let data = UserDefaults.standard.data(forKey: settingsKey),
+              let saved = try? JSONDecoder().decode(SpeechSettings.self, from: data) else { return }
+        settings = saved
     }
 
-    private func toggle(_ clip: GeneratedClip) {
-        if player.playingID == clip.id.uuidString {
-            player.stop()
-            return
-        }
-        do {
-            try player.play(clip.audio, id: clip.id.uuidString)
-        } catch {
-            errorMessage = error.localizedDescription
+    private func saveSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: settingsKey)
         }
     }
 }
 
-/// A generated clip, written to a temp file so it can be shared or saved to Files.
-private struct GeneratedClip: Identifiable {
-    let id = UUID()
-    let text: String
-    let audio: Data
-    let fileURL: URL
-
-    init(text: String, audio: Data, personName: String) throws {
-        self.text = text
-        self.audio = audio
-        let words = text.split(separator: " ").prefix(4).joined(separator: " ")
-        let safe = "\(personName) - \(words)".replacingOccurrences(of: "/", with: "-")
-        let folder = FileManager.default.temporaryDirectory.appending(path: id.uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        fileURL = folder.appending(path: "\(safe).wav")
-        try audio.write(to: fileURL)
-    }
-}
-
-private struct ClipRow: View {
-    let clip: GeneratedClip
-    let isPlaying: Bool
-    let onToggle: () -> Void
+private struct TuningSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let low: String
+    let high: String
+    let hint: String
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button(action: onToggle) {
-                Image(systemName: isPlaying ? "stop.circle.fill" : "play.circle.fill")
-                    .font(.title)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(value, format: .number.precision(.fractionLength(2)))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(isPlaying ? "Stop" : "Play")
-
-            Text(clip.text)
-                .font(.subheadline)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            ShareLink(item: clip.fileURL) {
-                Image(systemName: "square.and.arrow.up")
+            Slider(value: $value, in: range, step: 0.05) {
+                Text(title)
+            } minimumValueLabel: {
+                Text(low).font(.caption2)
+            } maximumValueLabel: {
+                Text(high).font(.caption2)
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Share or save")
+            Text(hint)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
+        .padding(.vertical, 2)
     }
 }
 
 #Preview {
-    SpeakSheet(person: Person(id: "1", name: "Asha", createdAt: .now, sampleCount: 2, totalSeconds: 25))
-        .environment(AppState())
+    let state = AppState()
+    let person = Person(id: "1", name: "Asha", createdAt: .now, sampleCount: 2, totalSeconds: 25)
+    return SpeakSheet(person: person, library: ClipLibrary(person: person, service: state.service, player: AudioPlayer()))
 }

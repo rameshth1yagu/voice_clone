@@ -45,7 +45,7 @@ struct PeopleListView: View {
             }
             .navigationTitle("People")
             .navigationDestination(for: Person.self) { person in
-                PersonDetailView(person: person)
+                PersonDetailView(person: person, service: appState.service)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

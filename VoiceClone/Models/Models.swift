@@ -7,6 +7,9 @@ struct Person: Identifiable, Codable, Hashable {
     var createdAt: Date
     var sampleCount: Int
     var totalSeconds: Double
+    /// The recording pinned as this person's voice, or nil for the automatic mix.
+    var voiceSampleId: String? = nil
+    var generationCount: Int? = nil
 
     var initials: String {
         let parts = name.split(separator: " ").prefix(2)
@@ -24,6 +27,27 @@ struct VoiceSample: Identifiable, Codable, Hashable {
     var prompt: String?
     var durationSeconds: Double
     var createdAt: Date
+}
+
+/// A clip generated in a person's cloned voice. Every one is saved on the server.
+struct Generation: Identifiable, Codable, Hashable {
+    let id: String
+    let personId: String
+    var text: String
+    var exaggeration: Double
+    var cfgWeight: Double
+    var temperature: Double
+    var durationSeconds: Double
+    var createdAt: Date
+}
+
+/// Knobs for generation. See the Speak screen for what each one does.
+struct SpeechSettings: Codable, Equatable {
+    var exaggeration = 0.5   // Expressiveness
+    var cfgWeight = 0.5      // Pace guidance
+    var temperature = 0.8    // Randomness
+
+    static let `default` = SpeechSettings()
 }
 
 /// Reply from `GET /health`.

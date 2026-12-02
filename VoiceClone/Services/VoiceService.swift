@@ -5,16 +5,23 @@ protocol VoiceService {
     func checkHealth() async throws -> ServerHealth
 
     func listPeople() async throws -> [Person]
+    func getPerson(id: String) async throws -> Person
     func addPerson(name: String, consentGiven: Bool) async throws -> Person
     func deletePerson(id: String) async throws
+    /// Pins one recording as the person's voice; nil goes back to the automatic mix.
+    func setVoiceSample(personID: String, sampleID: String?) async throws -> Person
 
     func listSamples(personID: String) async throws -> [VoiceSample]
     func uploadSample(personID: String, audioFile: URL, prompt: String?) async throws -> VoiceSample
     func sampleAudio(personID: String, sampleID: String) async throws -> Data
     func deleteSample(personID: String, sampleID: String) async throws
 
-    /// Returns WAV audio of `text` spoken in the person's cloned voice.
-    func speak(personID: String, text: String, expressiveness: Double) async throws -> Data
+    /// Generates `text` in the person's cloned voice. The server saves the clip and returns its record;
+    /// fetch the audio with `generationAudio`.
+    func speak(personID: String, text: String, settings: SpeechSettings) async throws -> Generation
+    func listGenerations(personID: String) async throws -> [Generation]
+    func generationAudio(personID: String, generationID: String) async throws -> Data
+    func deleteGeneration(personID: String, generationID: String) async throws
 }
 
 enum VoiceServiceError: LocalizedError {

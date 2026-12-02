@@ -47,8 +47,27 @@ final class ServerVoiceService: VoiceService {
         return try await decode(send(req))
     }
 
+    func getPerson(id: String) async throws -> Person {
+        try await decode(send(request("people/\(id)")))
+    }
+
     func deletePerson(id: String) async throws {
         _ = try await send(request("people/\(id)", method: "DELETE"))
+    }
+
+    func setVoiceSample(personID: String, sampleID: String?) async throws -> Person {
+        struct Body: Encodable {
+            let sampleId: String?
+            // Encode null explicitly so the server clears the pin.
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(sampleId, forKey: .sampleId)
+            }
+            enum CodingKeys: String, CodingKey { case sampleId }
+        }
+        var req = try request("people/\(personID)/voice", method: "PUT")
+        try setJSON(Body(sampleId: sampleID), on: &req)
+        return try await decode(send(req))
     }
 
     func listSamples(personID: String) async throws -> [VoiceSample] {
@@ -85,11 +104,24 @@ final class ServerVoiceService: VoiceService {
         _ = try await send(request("people/\(personID)/samples/\(sampleID)", method: "DELETE"))
     }
 
-    func speak(personID: String, text: String, expressiveness: Double) async throws -> Data {
-        struct Body: Encodable { let text: String; let exaggeration: Double }
+    func speak(personID: String, text: String, settings: SpeechSettings) async throws -> Generation {
+        struct Body: Encodable { let text: String; let exaggeration: Double; let cfgWeight: Double; let temperature: Double }
         var req = try request("people/\(personID)/speak", method: "POST")
-        try setJSON(Body(text: text, exaggeration: expressiveness), on: &req)
-        return try await send(req)
+        try setJSON(Body(text: text, exaggeration: settings.exaggeration,
+                         cfgWeight: settings.cfgWeight, temperature: settings.temperature), on: &req)
+        return try await decode(send(req))
+    }
+
+    func listGenerations(personID: String) async throws -> [Generation] {
+        try await decode(send(request("people/\(personID)/generations")))
+    }
+
+    func generationAudio(personID: String, generationID: String) async throws -> Data {
+        try await send(request("people/\(personID)/generations/\(generationID)/audio"))
+    }
+
+    func deleteGeneration(personID: String, generationID: String) async throws {
+        _ = try await send(request("people/\(personID)/generations/\(generationID)", method: "DELETE"))
     }
 
     // MARK: Helpers
